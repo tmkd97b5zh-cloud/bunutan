@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QR Bunutan</title>
+<link href="https://fonts.googleapis.com/css2?family=Shrikhand&family=Karla:wght@400;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f4c3a;color:#fffdf4;font:17px/1.5 Karla,system-ui,sans-serif;padding:24px 16px;text-align:center}
+main{max-width:420px;margin:auto}
+h1{font:400 2.5rem/1.1 Shrikhand,Georgia,serif;color:#f4b52e;margin:0 0 12px}
+label input{width:auto;margin-right:8px}
+#picks button{user-select:none;-webkit-user-select:none;touch-action:none}
+input:not([type=checkbox]),button{width:100%;font:inherit;padding:13px;border-radius:40px;border:0;margin-top:10px}
+input{text-align:center;color:#14241e;background:#fffdf4}
+button{background:#c8202f;color:#fff;font-weight:700;cursor:pointer}
+button:disabled{opacity:.5}
+#qr{display:inline-block;background:#fff;padding:12px}
+ul{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+li button{background:#fffdf4;color:#14241e;padding:6px 14px;margin:0}
+#wrap{position:relative;margin:16px auto;width:300px}
+#wrap::before{content:"";position:absolute;top:-6px;left:136px;border:14px solid transparent;border-top:26px solid #fff;z-index:1}
+canvas{width:300px;height:300px;transition:transform 4s cubic-bezier(.15,.7,.1,1)}
+.big{font:400 2rem Shrikhand,Georgia,serif;color:#f4b52e;overflow-wrap:anywhere}
+.tabs{display:flex;gap:8px;margin-bottom:12px}
+.tabs button{background:#fffdf4;color:#14241e}
+.tabs button.on{background:#f4b52e}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>QR Bunutan</h1>
+<p id="status">Connecting…</p>
+<form id="role" hidden>
+  <input id="pass" type="password" enterkeyhint="go" placeholder="Organizer password, then Enter" aria-label="Organizer password">
+</form>
+<p><a id="back" hidden style="color:#f4b52e">I’m a participant: back to my bunutan</a></p>
+
+<section id="host" hidden>
+  <div class="tabs"><button id="t1" class="on">Bunutan</button><button id="t2">Raffle wheel</button><button id="t3">No phone</button></div>
+  <div id="p1">
+  <div id="qr"></div>
+  <p>Everyone scans this. Keep this page open until all have spun.</p>
+  
+  <p>🎁 = exchange gift + raffle</p>
+  <ul id="list"></ul>
+  <button id="start">Start bunutan</button>
+  </div>
+  <div id="p3" hidden>
+  <p>No phone? Register them here (you can add yourself too).</p>
+  <input id="meName" maxlength="20" placeholder="Nickname" aria-label="Nickname">
+  <label><input type="checkbox" id="meX" checked> Joins exchange gift</label>
+  <button id="meGo">Add participant</button>
+  <div id="picks"></div>
+  </div>
+  <div id="p2" hidden>
+  <input id="item" maxlength="40" placeholder="Prize, e.g. Rice cooker" aria-label="Prize">
+  <div id="wrap"><canvas id="wheel" width="600" height="600"></canvas></div>
+  <button id="spin">Spin the raffle</button>
+  <p id="winner" class="big" aria-live="polite"></p>
+  <div id="log"></div>
+  <button id="again">Put all winners back</button>
+  </div>
+  <button id="reset">New party</button>
+</section>
+
+<section id="join" hidden>
+  <input id="nick" maxlength="20" placeholder="Your nickname" aria-label="Your nickname">
+  <p><label><input type="checkbox" id="gift"> I brought my gift</label></p>
+  <button id="go" disabled>Exchange gift + raffle</button>
+  <button id="goR">Raffle only</button>
+</section>
+
+<section id="play" hidden>
+  <button id="show">Show who I picked</button>
+  <p id="result" class="big" hidden></p>
+</section>
+<p id="prize" class="big" aria-live="polite"></p>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('status').textContent = t;
+const rand = n => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+const load = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
+const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2,'0')).join('');
+const room = location.hash.slice(1);
+if (room) guest();
+else {
+  say('Organizer sign in');
+  $('role').hidden = false;
+  const last = load('bun-last');
+  if (last){ $('back').href = '#' + last; $('back').hidden = false; }
+  $('role').onsubmit = e => {
+    e.preventDefault();
+    if ($('pass').value !== 'admin123') return say('Wrong organizer password.');
+    $('role').hidden = true; $('back').hidden = true; say('Connecting…'); host();
+  };
+}
+
+function host(){
+  const s = load('bun-host') || {id:'bunutan-' + newId(), players:[], picks:null};
+  const conns = new Map();
+  const save = () => store('bun-host', s);
+  save();
+
+  function reply(token){
+    const c = conns.get(token), me = s.players.find(p => p.t === token);
+    if (!c || !c.open || !me) return;
+    c.send(s.picks?.[token]
+      ? {type:'pick', name:me.name, pick:s.picks[token]}
+      : {type:'waiting', name:me.name, x:!!me.x});
+  }
+  function render(){
+    $('list').replaceChildren(...s.players.map(p => {
+      const li = document.createElement('li'), b = document.createElement('button');
+      b.textContent = (p.x ? '🎁 ' : '') + p.name + (s.picks ? '' : ' ✕');
+      b.onclick = () => {
+        if (s.picks || !confirm('Remove ' + p.name + '?')) return;
+        s.players = s.players.filter(x => x !== p);
+        conns.get(p.t)?.send({type:'error', msg:'The organizer removed you. Refresh to join again.'});
+        save(); render();
+      };
+      li.append(b); return li;
+    }));
+    $('picks').replaceChildren(...s.players.filter(p => p.local && s.picks?.[p.t]).map(p => {
+      const b = document.createElement('button'), label = 'Hold: ' + p.name + '’s pick';
+      b.textContent = label;
+      b.onpointerdown = () => b.textContent = 'Picked ' + s.picks[p.t];
+      b.onpointerup = b.onpointerleave = b.onpointercancel = () => b.textContent = label;
+      b.oncontextmenu = e => e.preventDefault();
+      return b;
+    }));
+    drawWheel();
+    say(s.picks ? 'Bunutan done. ' + s.players.length + ' joined.' : s.players.length + ' joined, ' + s.players.filter(p => p.x).length + ' in exchange gift (need at least 3)');
+    $('start').disabled = !!s.picks || s.players.filter(p => p.x).length < 3;
+  }
+
+  let spinning = false;
+  const entries = () => s.players.filter(p => !(s.won || []).includes(p.t));
+  function drawWheel(){
+    if (spinning) return;
+    const list = entries(), cv = $('wheel'), g = cv.getContext('2d');
+    cv.style.transition = 'none'; cv.style.transform = 'none';
+    g.clearRect(0,0,600,600);
+    const colors = ['#c8202f','#f4b52e','#fffdf4','#2f8f6b'], seg = 2 * Math.PI / list.length;
+    list.forEach((p, k) => {
+      const a = k * seg - Math.PI / 2;
+      g.beginPath(); g.moveTo(300,300); g.arc(300,300,298,a,a + seg);
+      g.fillStyle = colors[k % 4]; g.fill(); g.stroke();
+      g.save(); g.translate(300,300); g.rotate(a + seg / 2);
+      g.fillStyle = k % 4 === 0 || k % 4 === 3 ? '#fff' : '#14241e';
+      g.font = 'bold 26px sans-serif'; g.textAlign = 'right'; g.textBaseline = 'middle';
+      g.fillText(p.name, 280, 0, 200); g.restore();
+    });
+    $('spin').disabled = list.length < 1;
+  }
+  function tab(n){
+    [1,2,3].forEach(k => { $('p'+k).hidden = n !== k; $('t'+k).classList.toggle('on', n === k); });
+  }
+  $('t1').onclick = () => tab(1);
+  $('t2').onclick = () => tab(2);
+  $('t3').onclick = () => tab(3);
+  const showLog = () => $('log').replaceChildren(...(s.log || []).map(t => {
+    const p = document.createElement('p'); p.textContent = t; return p;
+  }));
+  showLog();
+  $('spin').onclick = () => {
+    const prize = $('item').value.trim();
+    drawWheel();
+    const list = entries(), k = rand(list.length), w = list[k], cv = $('wheel');
+    spinning = true; $('spin').disabled = true; $('winner').textContent = '';
+    cv.style.transition = 'none'; cv.style.transform = 'none'; cv.offsetWidth;
+    cv.style.transition = '';
+    cv.style.transform = 'rotate(' + (2160 - (k + .5) * 360 / list.length) + 'deg)';
+    setTimeout(() => {
+      spinning = false;
+      s.won = [...(s.won || []), w.t]; save();
+      $('winner').textContent = w.name + ' wins' + (prize ? ' ' + prize : '') + '!';
+      s.log = [...(s.log || []), w.name + (prize ? ': ' + prize : '')]; save(); showLog();
+      $('item').value = '';
+      conns.get(w.t)?.send({type:'won', prize});
+      // wheel updates on the next spin, so the winning slice stays visible
+      $('spin').disabled = entries().length < 1;
+    }, 4100);
+  };
+  $('again').onclick = () => { s.won = []; save(); $('winner').textContent = ''; drawWheel(); };
+
+  $('meGo').onclick = () => {
+    const name = $('meName').value.trim();
+    if (!name) return;
+    if (s.players.some(p => p.name.toLowerCase() === name.toLowerCase())) return alert('That nickname is taken.');
+    s.players.push({t:'local-' + newId(), name, local:true, x: $('meX').checked && !s.picks});
+    $('meName').value = ''; save(); render();
+  };
+
+  const peer = new Peer(s.id);
+  peer.on('open', () => {
+    $('host').hidden = false;
+    $('qr').replaceChildren();
+    new QRCode($('qr'), {text: location.href.split('#')[0] + '#' + s.id, width:240, height:240});
+    render();
+  });
+  peer.on('connection', c => c.on('data', m => {
+    conns.set(m.token, c);
+    if (!s.players.some(p => p.t === m.token)){
+      const name = String(m.name || '').trim().slice(0,20);
+      if (!name) return c.send({type:'ask'});
+      if (s.players.some(p => p.name.toLowerCase() === name.toLowerCase()))
+        return c.send({type:'error', msg:'That nickname is taken. Refresh and try another.'});
+      s.players.push({t:m.token, name, x: !!m.x && !s.picks}); save(); render();
+    }
+    reply(m.token);
+  }));
+  peer.on('disconnected', () => peer.reconnect());
+  peer.on('error', e => say(e.type === 'unavailable-id'
+    ? 'Close other tabs of this page, wait a moment, then refresh.'
+    : 'Connection problem. Check your internet and refresh.'));
+
+  $('start').onclick = () => {
+    let r;
+    const ex = s.players.filter(p => p.x), names = ex.map(p => p.name);
+    do {
+      r = [...names];
+      for (let k = r.length - 1; k > 0; k--){
+        const j = rand(k + 1);
+        [r[k], r[j]] = [r[j], r[k]];
+      }
+    } while (r.some((n, k) => n === names[k]));
+    s.picks = Object.fromEntries(ex.map((p, k) => [p.t, r[k]]));
+    save(); render();
+    s.players.forEach(p => reply(p.t));
+  };
+  $('reset').onclick = () => {
+    if (!confirm('Erase all names and make a new QR?')) return;
+    localStorage.removeItem('bun-host'); location.reload();
+  };
+}
+
+function guest(){
+  const key = 'bun-me-' + room, saved = 'bun-state-' + room;
+  const token = load(key) || newId();
+  store(key, token); store('bun-last', room);
+  let conn, timer;
+
+  function show(m){
+    $('join').hidden = m.type !== 'ask';
+    $('play').hidden = m.type !== 'pick';
+    if (m.type === 'ask') say('Enter your nickname');
+    if (m.type === 'error') say(m.msg);
+    if (m.type === 'waiting') say(m.name + ', you’re in the raffle! ' + (m.x ? 'Wait for the bunutan to start.' : 'Raffle only.'));
+    if (m.type === 'pick'){
+      say(m.name + ', you’re in the raffle. Keep your pick secret.');
+      $('result').textContent = 'You picked ' + m.pick + '!';
+      $('show').onclick = () => $('result').hidden = false;
+    }
+  }
+  const cached = load(saved);
+  if (cached) show(cached);
+
+  const peer = new Peer();
+  const retry = () => { clearTimeout(timer); timer = setTimeout(connect, 3000); };
+  function connect(){
+    if (peer.destroyed) return;
+    if (peer.disconnected){ peer.reconnect(); return retry(); }
+    if (conn?.open) return;
+    conn?.close();
+    conn = peer.connect(room, {reliable:true});
+    conn.on('open', () => conn.send({token}));
+    conn.on('data', m => {
+      if (m.type === 'won') return $('prize').textContent = 'You won ' + (m.prize || 'the raffle') + '! 🎉';
+      if (m.type === 'waiting' || m.type === 'pick') store(saved, m);
+      else try { localStorage.removeItem(saved); } catch {}
+      show(m);
+    });
+    conn.on('close', retry);
+  }
+  peer.on('open', connect);
+  peer.on('disconnected', retry);
+  peer.on('error', () => { if (!load(saved)) say('Waiting for the organizer…'); retry(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && peer.open) connect(); });
+
+  const join = x => {
+    const name = $('nick').value.trim();
+    if (name && conn?.open) conn.send({token, name, x});
+  };
+  $('gift').onchange = () => $('go').disabled = !$('gift').checked;
+  $('gift').onchange();
+  $('go').onclick = () => join(true);
+  $('goR').onclick = () => join(false);
+}
+addEventListener('hashchange', () => location.reload());
+</script>
+</body>
+</html>
